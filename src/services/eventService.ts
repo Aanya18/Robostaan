@@ -234,23 +234,26 @@ class EventService {
         return { data: [], error };
       }
 
-      // For each event, get the image count from Cloudinary
+      // For each event, get the image count from Supabase
       const eventsWithCounts = await Promise.all(
         events.map(async (event) => {
           try {
-            // Try to get folder info from Cloudinary
-            const images = await cloudinaryService.searchImages({
-              // Ensure we search in the same folder structure used for uploads
-              folder: `events/${event.cloudinary_folder}`,
-              max_results: 1 // We just need the count, not all images
+            // Query Supabase for the count of images with the specific event tag
+            const { count, error: countError } = await supabaseService.executeWithConnection(async (client) => {
+              return await client
+                .from('gallery_images')
+                .select('*', { count: 'exact', head: true })
+                .contains('tags', [`event:${event.cloudinary_folder}`]);
             });
+
+            if (countError) throw countError;
             
             return {
               ...event,
-              image_count: images.total_count || 0
+              image_count: count || 0
             };
           } catch (error) {
-
+            console.warn(`⚠️ EventService: Failed to get image count for ${event.title}:`, error);
             return {
               ...event,
               image_count: 0
