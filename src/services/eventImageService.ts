@@ -1,5 +1,5 @@
 // Event Image Service - Handles automatic gallery folder creation and image uploads
-import { Event } from '../lib/supabaseService';
+import supabaseService, { Event, GalleryImage } from '../lib/supabaseService';
 
 // Helper function to generate hash code for strings
 declare global {
@@ -141,7 +141,33 @@ class EventImageService {
 
       const result = await response.json();
       
-      console.log(`✅ EventImageService: Image uploaded successfully:`, result.secure_url);
+      console.log(`✅ EventImageService: Image uploaded successfully to Cloudinary:`, result.secure_url);
+
+      // Save metadata to Supabase gallery_images table
+      try {
+        const galleryImageData: Omit<GalleryImage, 'id' | 'created_at' | 'updated_at'> = {
+          title: customFileName || file.name.split('.')[0],
+          cloudinary_url: result.url,
+          cloudinary_public_id: result.public_id,
+          cloudinary_secure_url: result.secure_url,
+          tags: ['event-gallery', `event:${eventFolder}`],
+          width: result.width,
+          height: result.height,
+          file_size: result.bytes,
+          format: result.format,
+          is_featured: false,
+          display_order: 0
+        };
+
+        const { error: dbError } = await supabaseService.createGalleryImage(galleryImageData);
+        if (dbError) {
+          console.error('❌ EventImageService: Failed to save to database:', dbError);
+        } else {
+          console.log('✅ EventImageService: Metadata saved to Supabase');
+        }
+      } catch (dbEx) {
+        console.error('💥 EventImageService: Exception saving to database:', dbEx);
+      }
 
       // Track the uploaded image for fallback retrieval
       this.trackUploadedImage(eventFolder, {
@@ -221,9 +247,43 @@ class EventImageService {
    * Get images from event folder using Cloudinary Admin API or fallback
    */
   public async getEventImages(eventFolder: string): Promise<{ images: any[]; error: any }> {
-    console.log(`🔍 EventImageService: Fetching images from folder '${eventFolder}'`);
+    console.log(`🔍 EventImageService: Fetching images for event folder '${eventFolder}' from Supabase`);
 
     try {
+      // Method 0: Fetch from Supabase gallery_images table (Primary Source)
+      try {
+        const { data, error } = await supabaseService.getGalleryImages({
+          tags: [`event:${eventFolder}`],
+          limit: 100
+        });
+
+        if (!error && data && data.length > 0) {
+          console.log(`✅ EventImageService: Found ${data.length} images in Supabase`);
+          // Map to the format expected by the gallery component
+          const formattedImages = data.map(img => ({
+            public_id: img.cloudinary_public_id,
+            secure_url: img.cloudinary_secure_url,
+            width: img.width,
+            height: img.height,
+            format: img.format,
+            created_at: img.created_at
+          }));
+
+          return {
+            images: formattedImages,
+            error: null,
+          };
+        }
+
+        if (error) {
+          console.warn('⚠️ EventImageService: Supabase fetch error:', error);
+        } else {
+          console.log('ℹ️ EventImageService: No images found in Supabase for this event');
+        }
+      } catch (supabaseEx) {
+        console.warn('⚠️ EventImageService: Supabase fetch exception:', supabaseEx);
+      }
+
       // Method 1: Try using backend API endpoint for Cloudinary Admin API
       try {
         const response = await fetch('/api/cloudinary/folder-images', {
